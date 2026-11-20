@@ -181,6 +181,16 @@
   .spinner { width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; margin: 0 auto 12px; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  /* ── v2 : rafraîchissement, anciennes dates ── */
+  .topbar-actions { display: flex; align-items: center; gap: 10px; }
+  .loaded-at { font-size: 12px; opacity: .7; white-space: nowrap; }
+  .loaded-at.stale { color: #fdba74; opacity: 1; font-weight: 600; }
+  .btn-refresh { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.35); border-radius: var(--radius-sm); padding: 7px 12px; font-size: 13px; cursor: pointer; transition: background .15s; }
+  .btn-refresh:hover { background: rgba(255,255,255,.12); }
+  .btn-refresh:disabled { opacity: .5; cursor: default; }
+  .legacy-hint { display: none; font-size: 11px; color: #92400e; background: var(--amber-light); border-radius: 6px; padding: 5px 8px; line-height: 1.4; }
+  .legacy-hint.show { display: block; }
+
   @media (max-width: 900px) {
     .charts-row { grid-template-columns: 1fr; }
     .fiche-grid { grid-template-columns: 1fr; }
@@ -195,10 +205,14 @@
     <div class="topbar h1" style="font-size:16px;font-weight:600;">CRM Rakhel</div>
     <div class="sub">Gestion des prospects franchise</div>
   </div>
-  <button class="btn-add" onclick="openAddModal()">
-    <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-    Nouveau prospect
-  </button>
+  <div class="topbar-actions">
+    <span class="loaded-at" id="loaded-at" title="Heure du dernier chargement des données"></span>
+    <button class="btn-refresh" id="btn-refresh" onclick="refreshData()" title="Recharger les données depuis le Google Sheet">↻ Rafraîchir</button>
+    <button class="btn-add" onclick="openAddModal()">
+      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      Nouveau prospect
+    </button>
+  </div>
 </div>
 
 <main>
@@ -375,7 +389,7 @@
     </div>
     <div class="modal-footer">
       <button class="btn" onclick="closeAddModal()">Annuler</button>
-      <button class="btn primary" id="btn-submit" onclick="submitProspect()">Ajouter le prospect</button>
+      <button class="btn primary" id="btn-submit" onclick="submitProspect(false)">Ajouter le prospect</button>
     </div>
   </div>
 </div>
@@ -397,7 +411,7 @@
         </div>
         <div class="form-group"><label>Apport / Budget</label><input type="text" id="e-apport"></div>
         <div class="form-group"><label>Ville / Région</label><input type="text" id="e-ville"></div>
-        <div class="form-group"><label>Date de contact</label><input type="date" id="e-dateContact"></div>
+        <div class="form-group"><label>Date de contact</label><input type="date" id="e-dateContact"><div class="legacy-hint" id="e-dateContact-legacy"></div></div>
         <div class="form-group"><label>Type de contact</label>
           <select id="e-typeContact">
             <option value="">—</option>
@@ -406,9 +420,9 @@
             <option value="Rencontre">Rencontre</option>
           </select>
         </div>
-        <div class="form-group"><label>Date de rappel</label><input type="date" id="e-dateRappel"></div>
-        <div class="form-group"><label>Présentation envoyée</label><input type="date" id="e-presentation"></div>
-        <div class="form-group"><label>Date visio</label><input type="date" id="e-dateVisio"></div>
+        <div class="form-group"><label>Date de rappel</label><input type="date" id="e-dateRappel"><div class="legacy-hint" id="e-dateRappel-legacy"></div></div>
+        <div class="form-group"><label>Présentation envoyée</label><input type="date" id="e-presentation"><div class="legacy-hint" id="e-presentation-legacy"></div></div>
+        <div class="form-group"><label>Date visio</label><input type="date" id="e-dateVisio"><div class="legacy-hint" id="e-dateVisio-legacy"></div></div>
         <div class="form-group"><label>Note initiale (0–5)</label><input type="number" id="e-noteInitiale" min="0" max="5"></div>
         <div class="form-group"><label>Note actuelle (0–5)</label><input type="number" id="e-noteActuelle" min="0" max="5"></div>
         <div class="form-group"><label>Statut</label>
@@ -432,6 +446,7 @@
 <div class="toast" id="toast"></div>
 
 <script>
+// ── CRM Rakhel — dashboard v2 (novembre 2026) — nécessite Code_v2.gs déployé ──
 // ── CONFIG — remplacer par l'URL de votre Apps Script déployé ──
 const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzKjTq3v8WbgivHzLxV32FlZ0UPbcRcmNwCpU1A9eQZyKP5PqXhJXbOLgqR71hunE-U/exec";
 
@@ -442,13 +457,59 @@ let sortAsc = true;
 let page = 0;
 const PAGE_SIZE = 25;
 let activeKpiFilter = "all";
+let lastLoadedAt = null;
+let charts = {};
+const STALE_MINUTES = 10;
+const KEY_STORAGE = "crmRakhelAccessCode";
 
 // ── Init ──────────────────────────────────────────────────────────────────
 document.addEventListener("DOMContentLoaded", () => {
-  const today = new Date().toISOString().split("T")[0];
-  document.getElementById("f-dateContact").value = today;
+  document.getElementById("f-dateContact").value = todayInput();
   loadData();
+  setInterval(updateLoadedAt, 30000);
 });
+
+// ── Appel au script Google (v2) ───────────────────────────────────────────
+let sessionAccessCode = "";
+function getAccessCode() { try { return localStorage.getItem(KEY_STORAGE) || ""; } catch(e) { return sessionAccessCode; } }
+function setAccessCode(c) { sessionAccessCode = c; try { localStorage.setItem(KEY_STORAGE, c); } catch(e) {} }
+
+async function api(payload, retry = true) {
+  const res  = await fetch(APPS_SCRIPT_URL, {
+    method: "POST",
+    body: JSON.stringify({ ...payload, key: getAccessCode() || sessionAccessCode }),
+  });
+  const json = await res.json();
+  if (json.auth && retry) {
+    const code = prompt("Code d'accès au CRM :");
+    if (code) { setAccessCode(code.trim()); return api(payload, true); }
+    throw new Error("Code d'accès requis");
+  }
+  return json;
+}
+
+function updateLoadedAt() {
+  const el = document.getElementById("loaded-at");
+  if (!lastLoadedAt) { el.textContent = ""; return; }
+  const hh = String(lastLoadedAt.getHours()).padStart(2,"0");
+  const mm = String(lastLoadedAt.getMinutes()).padStart(2,"0");
+  const ageMin = Math.floor((Date.now() - lastLoadedAt.getTime()) / 60000);
+  const stale = ageMin >= STALE_MINUTES;
+  el.textContent = `Données de ${hh}:${mm}` + (stale ? ` (il y a ${ageMin} min)` : "");
+  el.classList.toggle("stale", stale);
+}
+
+async function refreshData() {
+  const btn = document.getElementById("btn-refresh");
+  btn.disabled = true;
+  try { if (await loadData()) showToast("Données à jour ✓", "success"); }
+  finally { btn.disabled = false; }
+}
+
+function todayInput() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+}
 
 const DEMO_DATA = [
   {prospect:"Jessica Mercurio",telephone:"07.55.67.82.44",email:"mercuriojessica1@gmail.com",source:"Franchise Direct",apport:"80 ke, local identifié",dateContact:"26/01/2024",dateRappel:"14/03/2024",presentation:"oui le 26/01/24",dateVisio:"05/02/2024",ville:"Marseille",noteInitiale:0,noteActuelle:3,profil:"Visio franchiseur ok, pas de nouvelles depuis",notes:"Rappel le 06-03, répondeur"},
@@ -472,17 +533,29 @@ async function loadData() {
   if (!APPS_SCRIPT_URL || APPS_SCRIPT_URL === "VOTRE_URL_APPS_SCRIPT_ICI") {
     allData = DEMO_DATA;
     buildUI();
-    return;
+    return true;
   }
   try {
-    const res = await fetch(APPS_SCRIPT_URL);
-    const json = await res.json();
-    if (!json.ok) throw new Error(json.error);
+    const json = await api({ action: "list" });
+    if (!json.ok) {
+      const msg = json.error || "réponse invalide";
+      if (/Action inconnue/.test(msg)) throw new Error("Le script Google n'est pas encore en version 2 : déployez d'abord Code_v2.gs.");
+      throw new Error(msg);
+    }
+    if (json.version !== 2) throw new Error("Le script Google n'est pas en version 2 : déployez d'abord Code_v2.gs.");
     allData = json.data;
+    lastLoadedAt = new Date();
+    updateLoadedAt();
     buildUI();
+    return true;
   } catch(e) {
-    document.getElementById("loading").innerHTML =
-      `<p style="color:var(--red)">Erreur de chargement : ${e.message}<br><small>Vérifiez l'URL de l'Apps Script dans index.html</small></p>`;
+    if (document.getElementById("app").style.display === "none") {
+      document.getElementById("loading").innerHTML =
+        `<p style="color:var(--red)">Erreur de chargement : ${esc(e.message)}<br><small>Vérifiez l'URL de l'Apps Script (APPS_SCRIPT_URL) dans dashboard_CRM.html</small></p>`;
+    } else {
+      showToast("Rechargement impossible : " + e.message, "error");
+    }
+    return false;
   }
 }
 
@@ -552,6 +625,9 @@ function updateKPIs() {
 
 // ── Charts ────────────────────────────────────────────────────────────────
 function buildCharts() {
+  // v2 : détruire les graphiques existants avant de les recréer (rafraîchissement)
+  Object.values(charts).forEach(c => { try { c.destroy(); } catch(e) {} });
+  charts = {};
   const srcCount = {};
   const noteCount = {0:0,1:0,2:0,3:0,4:0,5:0};
   const villeCount = {};
@@ -646,6 +722,7 @@ function buildCharts() {
     }
   });
   document.getElementById("chartVilles").style.cursor = "pointer";
+  charts = { src: chartSrc, notes: chartNotes, villes: chartVilles };
 }
 
 // ── Filters ───────────────────────────────────────────────────────────────
@@ -655,11 +732,17 @@ function populateFilters() {
 
   // Datalist pour les champs source (ajout + édition)
   const dl = document.getElementById("sources-list");
-  dl.innerHTML = sources.map(s => `<option value="${s}">`).join("");
-  const fSrc = document.getElementById("filterSource");
-  const fVil = document.getElementById("filterVille");
-  sources.forEach(s => { const o = document.createElement("option"); o.value = s; o.textContent = s; fSrc.appendChild(o); });
-  villes.forEach(v  => { const o = document.createElement("option"); o.value = v; o.textContent = v; fVil.appendChild(o); });
+  dl.innerHTML = sources.map(s => `<option value="${esc(s)}">`).join("");
+  // v2 : vider les listes avant de les remplir (sinon doublons après rafraîchissement),
+  // en conservant la sélection en cours
+  const fill = (sel, values) => {
+    const keep = sel.value;
+    while (sel.options.length > 1) sel.remove(1);
+    values.forEach(v => { const o = document.createElement("option"); o.value = v; o.textContent = v; sel.appendChild(o); });
+    sel.value = values.includes(keep) ? keep : "";
+  };
+  fill(document.getElementById("filterSource"), sources);
+  fill(document.getElementById("filterVille"), villes);
 }
 
 function applyFilters() {
@@ -778,7 +861,7 @@ function srcBadge(src) {
   };
   const cls = map[src] || "ot";
   const short = src.length > 22 ? src.substring(0,20)+"…" : src;
-  return `<span class="badge src-${cls}">${short}</span>`;
+  return `<span class="badge src-${cls}">${esc(short)}</span>`;
 }
 
 function formatRappel(dateStr, today, in7) {
@@ -791,7 +874,23 @@ function formatRappel(dateStr, today, in7) {
 }
 
 // ── Fiche / Édition Prospect ──────────────────────────────────────────────
+// v2 : on mémorise l'état du formulaire à l'ouverture et on n'envoie au script
+// QUE les champs que l'utilisateur a réellement modifiés. Un champ non touché
+// (y compris une ancienne date saisie en texte) n'est donc jamais réécrit.
 let currentEditIdx = null;
+let ficheOriginal  = null;
+
+const EDIT_TEXT_FIELDS = ["prospect","telephone","email","source","apport","ville","profil","notes","statut","typeContact"];
+const EDIT_DATE_FIELDS = ["dateContact","dateRappel","presentation","dateVisio"];
+const EDIT_NUM_FIELDS  = ["noteInitiale","noteActuelle"];
+
+function readEditForm() {
+  const v = {};
+  EDIT_TEXT_FIELDS.forEach(f => v[f] = document.getElementById("e-" + f).value.trim());
+  EDIT_DATE_FIELDS.forEach(f => v[f] = document.getElementById("e-" + f).value);           // aaaa-mm-jj ou ""
+  EDIT_NUM_FIELDS.forEach(f  => v[f] = String(parseInt(document.getElementById("e-" + f).value) || 0));
+  return v;
+}
 
 function openFiche(idx) {
   const p = allData[parseInt(idx)];
@@ -802,42 +901,47 @@ function openFiche(idx) {
   // Remplir les champs du formulaire
   document.getElementById("e-prospect").value    = p.prospect    || "";
   document.getElementById("e-telephone").value   = p.telephone   || "";
-  document.getElementById("e-email").value        = p.email       || "";
-  document.getElementById("e-source").value       = p.source      || "";
-  document.getElementById("e-apport").value       = p.apport      || "";
-  document.getElementById("e-ville").value        = String(p.ville || "");
-  document.getElementById("e-presentation").value = toInputDate(p.presentation);
+  document.getElementById("e-email").value       = p.email       || "";
+  document.getElementById("e-source").value      = p.source      || "";
+  document.getElementById("e-apport").value      = p.apport      || "";
+  document.getElementById("e-ville").value       = String(p.ville || "");
   document.getElementById("e-noteInitiale").value = p.noteInitiale ?? 0;
   document.getElementById("e-noteActuelle").value = p.noteActuelle ?? 0;
-  document.getElementById("e-statut").value       = p.statut || "Actif";
-  document.getElementById("e-typeContact").value  = p.typeContact || "";
-  document.getElementById("e-profil").value       = p.profil || "";
-  document.getElementById("e-notes").value        = p.notes  || "";
+  document.getElementById("e-statut").value      = p.statut || "Actif";
+  document.getElementById("e-typeContact").value = p.typeContact || "";
+  document.getElementById("e-profil").value      = p.profil || "";
+  document.getElementById("e-notes").value       = p.notes  || "";
 
-  // Dates : convertir DD/MM/YYYY → YYYY-MM-DD pour input[type=date]
-  document.getElementById("e-dateContact").value = toInputDate(p.dateContact);
-  document.getElementById("e-dateRappel").value  = toInputDate(p.dateRappel);
-  document.getElementById("e-dateVisio").value   = toInputDate(p.dateVisio);
+  // Dates : jj/mm/aaaa → aaaa-mm-jj. Une valeur texte (« visio le jeudi 25 avril… »)
+  // ne peut pas s'afficher dans un champ date : on la montre en dessous, et elle
+  // est conservée tant que le champ n'est pas modifié.
+  EDIT_DATE_FIELDS.forEach(f => {
+    const raw  = String(p[f] || "").trim();
+    const conv = toInputDate(raw);
+    document.getElementById("e-" + f).value = conv;
+    const hint = document.getElementById("e-" + f + "-legacy");
+    if (raw && !conv) {
+      hint.textContent = `Valeur actuelle (texte) : « ${raw} » — conservée si vous ne touchez pas ce champ ; saisissez une date pour la remplacer.`;
+      hint.classList.add("show");
+    } else {
+      hint.textContent = "";
+      hint.classList.remove("show");
+    }
+  });
 
+  ficheOriginal = readEditForm();
   document.getElementById("fiche-modal").classList.add("open");
 }
 
+// Convertit uniquement des formats de date non ambigus. Tout le reste → ""
+// (v1 tentait new Date(texte) : Chrome transformait par ex. « RD le 08/10 » en 10/08/2001).
 function toInputDate(str) {
   if (!str) return "";
-  // Format dd/MM/yyyy → yyyy-MM-dd
+  str = String(str).trim();
   const slash = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (slash) return `${slash[3]}-${slash[2].padStart(2,"0")}-${slash[1].padStart(2,"0")}`;
-  // Format déjà yyyy-MM-dd
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-  // Chaîne de date JS type "Thu May 22 2025 09:00:00 GMT+0200..."
-  try {
-    const d = new Date(str);
-    if (!isNaN(d)) {
-      const dd = String(d.getDate()).padStart(2,"0");
-      const mm = String(d.getMonth()+1).padStart(2,"0");
-      return `${d.getFullYear()}-${mm}-${dd}`;
-    }
-  } catch(e) {}
+  const iso = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2,"0")}-${iso[3].padStart(2,"0")}`;
   return "";
 }
 
@@ -848,45 +952,50 @@ function fromInputDate(str) {
   return "";
 }
 
+// Différences entre l'état d'ouverture et l'état actuel, au format attendu par le script
+function computeChanges(orig, cur) {
+  const changes = {};
+  Object.keys(cur).forEach(f => {
+    if (cur[f] === orig[f]) return;
+    if (EDIT_DATE_FIELDS.includes(f))     changes[f] = fromInputDate(cur[f]);
+    else if (EDIT_NUM_FIELDS.includes(f)) changes[f] = parseInt(cur[f]) || 0;
+    else                                  changes[f] = cur[f];
+  });
+  return changes;
+}
+
 async function updateProspect() {
-  const p = allData[currentEditIdx];
-  if (!p) return;
+  const idx = currentEditIdx;
+  const p = allData[idx];
+  if (!p || !ficheOriginal) return;
+
+  const changes = computeChanges(ficheOriginal, readEditForm());
+  if (Object.keys(changes).length === 0) { showToast("Aucune modification"); closeFiche(); return; }
+  if ("prospect" in changes && !changes.prospect) { showToast("Le nom du prospect est obligatoire", "error"); return; }
 
   const btn = document.getElementById("btn-update");
   btn.disabled = true;
   btn.textContent = "Enregistrement…";
 
-  const payload = {
-    action       : "update",
-    _rowIndex    : p._rowIndex,
-    prospect     : document.getElementById("e-prospect").value.trim(),
-    telephone    : document.getElementById("e-telephone").value.trim(),
-    email        : document.getElementById("e-email").value.trim(),
-    source       : document.getElementById("e-source").value,
-    apport       : document.getElementById("e-apport").value.trim(),
-    ville        : document.getElementById("e-ville").value.trim(),
-    dateContact  : fromInputDate(document.getElementById("e-dateContact").value),
-    dateRappel   : fromInputDate(document.getElementById("e-dateRappel").value),
-    presentation : fromInputDate(document.getElementById("e-presentation").value),
-    dateVisio    : fromInputDate(document.getElementById("e-dateVisio").value),
-    noteInitiale : parseInt(document.getElementById("e-noteInitiale").value) || 0,
-    noteActuelle : parseInt(document.getElementById("e-noteActuelle").value) || 0,
-    profil       : document.getElementById("e-profil").value.trim(),
-    notes        : document.getElementById("e-notes").value.trim(),
-    statut       : document.getElementById("e-statut").value,
-    typeContact  : document.getElementById("e-typeContact").value,
-  };
-
   try {
-    const res  = await fetch(APPS_SCRIPT_URL, { method: "POST", body: JSON.stringify(payload) });
-    const json = await res.json();
+    const json = await api({ action: "patch", _rowIndex: p._rowIndex, _hash: p._hash, changes });
+
+    if (json.conflict) {
+      // Quelqu'un a modifié cette fiche depuis le chargement : on ne force rien.
+      if (json.current) Object.assign(allData[idx], json.current);
+      refreshViews();
+      alert("Cette fiche a été modifiée par quelqu'un d'autre depuis le chargement de la page.\n\n"
+          + "Rien n'a été enregistré. La fiche va se rouvrir avec les données actuelles : refaites votre modification.");
+      openFiche(idx);
+      return;
+    }
     if (!json.ok) throw new Error(json.error);
 
-    // Mettre à jour localement sans recharger toute la page
-    Object.assign(allData[currentEditIdx], payload);
+    // Remplacer par la ligne relue dans le Sheet (avec sa nouvelle empreinte)
+    Object.assign(allData[idx], json.data);
     showToast("Modifications enregistrées ✓", "success");
     closeFiche();
-    applyFilters();
+    refreshViews();
   } catch(e) {
     showToast("Erreur : " + e.message, "error");
   } finally {
@@ -895,13 +1004,20 @@ async function updateProspect() {
   }
 }
 
-function closeFiche() { document.getElementById("fiche-modal").classList.remove("open"); currentEditIdx = null; }
+function refreshViews() {
+  updateKPIs();
+  populateFilters();
+  applyFilters();
+  try { buildCharts(); } catch(e) { console.warn("Charts non disponibles:", e); }
+}
+
+function closeFiche() { document.getElementById("fiche-modal").classList.remove("open"); currentEditIdx = null; ficheOriginal = null; }
 
 // ── Add Prospect Modal ────────────────────────────────────────────────────
 function openAddModal()  { document.getElementById("add-modal").classList.add("open"); }
 function closeAddModal() { document.getElementById("add-modal").classList.remove("open"); }
 
-async function submitProspect() {
+async function submitProspect(force = false) {
   const name = document.getElementById("f-prospect").value.trim();
   if (!name) { showToast("Le nom du prospect est obligatoire", "error"); return; }
 
@@ -909,31 +1025,41 @@ async function submitProspect() {
   btn.disabled = true;
   btn.textContent = "Envoi…";
 
-  const payload = {
+  // v2 : toutes les dates au même format jj/mm/aaaa (v1 envoyait certaines en aaaa-mm-jj)
+  const data = {
     prospect    : name,
     telephone   : document.getElementById("f-telephone").value.trim(),
     email       : document.getElementById("f-email").value.trim(),
-    source      : document.getElementById("f-source").value,
+    source      : document.getElementById("f-source").value.trim(),
     apport      : document.getElementById("f-apport").value.trim(),
     ville       : document.getElementById("f-ville").value.trim(),
-    dateContact : document.getElementById("f-dateContact").value,
-    dateRappel  : document.getElementById("f-dateRappel").value,
-    noteInitiale: parseInt(document.getElementById("f-noteInitiale").value) || 0,
-    noteActuelle: parseInt(document.getElementById("f-noteActuelle").value) || 0,
+    dateContact : fromInputDate(document.getElementById("f-dateContact").value),
+    dateRappel  : fromInputDate(document.getElementById("f-dateRappel").value),
     presentation: fromInputDate(document.getElementById("f-presentation").value),
     dateVisio   : fromInputDate(document.getElementById("f-dateVisio").value),
+    noteInitiale: parseInt(document.getElementById("f-noteInitiale").value) || 0,
+    noteActuelle: parseInt(document.getElementById("f-noteActuelle").value) || 0,
     profil      : document.getElementById("f-profil").value.trim(),
     notes       : document.getElementById("f-notes").value.trim(),
     typeContact : document.getElementById("f-typeContact").value,
+    statut      : "Actif",
   };
 
+  let retryForced = false;
   try {
-    const res = await fetch(APPS_SCRIPT_URL, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
+    const json = await api({ action: "create", data, force });
+
+    if (json.duplicate) {
+      const list = (json.matches || []).map(m =>
+        `• ${m.prospect} — ${m.telephone || "pas de tél."} — ${m.email || "pas d'email"} (${m.statut}, ligne ${m._rowIndex})`
+      ).join("\n");
+      retryForced = confirm("Ce prospect ressemble à une fiche déjà existante :\n\n" + list
+        + "\n\nOK = créer quand même une nouvelle fiche\nAnnuler = ne rien créer (vous pourrez modifier la fiche existante)");
+      if (!retryForced) showToast("Aucune fiche créée");
+      return;
+    }
     if (!json.ok) throw new Error(json.error);
+
     showToast("Prospect ajouté avec succès !", "success");
     closeAddModal();
     resetForm();
@@ -943,16 +1069,16 @@ async function submitProspect() {
   } finally {
     btn.disabled = false;
     btn.textContent = "Ajouter le prospect";
+    if (retryForced) submitProspect(true);
   }
 }
 
 function resetForm() {
-  ["f-prospect","f-telephone","f-email","f-apport","f-ville","f-profil","f-notes"].forEach(id => {
+  ["f-prospect","f-telephone","f-email","f-apport","f-ville","f-profil","f-notes",
+   "f-source","f-dateRappel","f-presentation","f-dateVisio","f-typeContact"].forEach(id => {
     document.getElementById(id).value = "";
   });
-  document.getElementById("f-source").value  = "";
-  document.getElementById("f-dateContact").value = new Date().toISOString().split("T")[0];
-  document.getElementById("f-dateRappel").value = "";
+  document.getElementById("f-dateContact").value = todayInput();
   document.getElementById("f-noteInitiale").value = "0";
   document.getElementById("f-noteActuelle").value = "0";
 }
