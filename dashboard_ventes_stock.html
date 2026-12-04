@@ -317,13 +317,21 @@
 <footer>La Petite Pause © 2026 — Dashboard mis à jour automatiquement depuis Google Sheets</footer>
 
 <script>
-// ─── CONFIGURATION ────────────────────────────────────────────────────────────
-// Étape 1 : laissez APPS_SCRIPT_URL vide jusqu'à déploiement Apps Script
-// Étape 2 : collez ici l'URL fournie après déploiement (voir instructions en cas d'erreur)
+// ─── CONFIGURATION ──────────────────────────────────────────
+// Source UNIQUE des données : le Web App Apps Script (déploiement « LPP V11 »).
+// Il agrège toutes les années (centrale 2026, centrale 2027, …) et normalise les
+// dates en yyyy-MM-dd, heure de Paris. Publier une nouvelle version du
+// déploiement ne change pas cette adresse.
 const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyDqicU_NwYNbyiC78nsWxqYeXBC0bjH05u2P4bAorxqhPTmpiZ80aZ53aguq0y__2E/exec';
 
-const SHEET_URL = 'https://docs.google.com/spreadsheets/d/1bHK0dRN5A_ELfqCTOFa5fpdSZlqAO9P-VwUb06gZLLc/gviz/tq?tqx=out:csv&sheet=DATA';
-// ─────────────────────────────────────────────────────────────────────────────
+// Il n'y a volontairement PLUS de source de secours.
+// Constat du 4 décembre 2026 : l'ancien secours lisait la centrale 2026 en direct
+// via gviz, ce qui renvoyait des dates au format JJ/MM/AAAA — new Date() les rend
+// Invalid Date, et le filtre de période devient alors totalement inopérant —
+// décalées d'un jour (fuseau du classeur), sur 10 colonnes au lieu de 9, et
+// amputées de l'année en cours dès 2027. Quatre proxies CORS tiers relayaient en
+// plus ces données. Mieux vaut n'afficher aucun chiffre qu'un chiffre faux.
+// ───────────────────────────────────────────────────────────
 
 const MAGASIN_ORDER = ['LINGOLSHEIM','STRASBOURG','ECKBOLSHEIM','SCHILTIGHEIM','ILLKIRCH'];
 
@@ -340,66 +348,20 @@ let rawData = [];
 let charts = {};
 
 async function fetchCSV() {
-  const urlWithTs = SHEET_URL + '&t=' + Date.now();
-
-  // Priorité 1 : Google Apps Script (résout définitivement le problème CORS)
-  if (APPS_SCRIPT_URL) {
-    try {
-      const res = await fetch(APPS_SCRIPT_URL + '?format=csv&t=' + Date.now(), { signal: AbortSignal.timeout(30000) });
-      if (res.ok) {
-        const text = await res.text();
-        if (text.includes(',') && text.length > 50 && !text.trim().startsWith('<')) return text;
-      }
-    } catch(e) {}
-  }
-
-  // Priorité 2 : accès direct (fonctionne si ouvert depuis un serveur https)
-  try {
-    const res = await fetch(urlWithTs, { signal: AbortSignal.timeout(6000) });
-    if (res.ok) {
-      const text = await res.text();
-      if (text.includes(',') && text.length > 50) return text;
-    }
-  } catch(e) {}
-
-  // Priorité 3 : proxies CORS (tentative depuis file://)
-  const proxies = [
-    u => 'https://corsproxy.io/?' + u,
-    u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
-    u => 'https://thingproxy.freeboard.io/fetch/' + u,
-    u => 'https://proxy.cors.sh/' + u,
-  ];
-  for (const p of proxies) {
-    try {
-      const res = await fetch(p(urlWithTs), { signal: AbortSignal.timeout(8000) });
-      if (!res.ok) continue;
-      const text = await res.text();
-      if (text.includes(',') && text.length > 50) return text;
-    } catch(e) { continue; }
-  }
-
-  throw new Error('Tous les proxies ont échoué');
+  if (!APPS_SCRIPT_URL) throw new Error("L'adresse du service n'est pas renseignée.");
+  // Délai porté de 30 s à 60 s le 4 décembre 2026. Mesuré sur le service réel,
+  // année 2026 seule : 17,1 s / 18,4 s / 24,3 s sur trois appels consécutifs.
+  // 30 s ne laissaient que 6 s de marge dans le pire cas observé.
+  const res = await fetch(APPS_SCRIPT_URL + '?format=csv&t=' + Date.now(),
+                          { signal: AbortSignal.timeout(60000) });
+  if (!res.ok) throw new Error('Le service a répondu ' + res.status + ' ' + res.statusText + '.');
+  const text = await res.text();
+  if (text.trim().startsWith('<'))
+    throw new Error('Le service a renvoyé une page HTML au lieu du CSV (déploiement ou autorisation à vérifier).');
+  if (!text.includes(',') || text.length < 50)
+    throw new Error('Le service a renvoyé une réponse vide ou inattendue.');
+  return text;
 }
-
-const SCRIPT_CODE = `function doGet(e) {
-  var ss = SpreadsheetApp.openById('1bHK0dRN5A_ELfqCTOFa5fpdSZlqAO9P-VwUb06gZLLc');
-  if (e && e.parameter && e.parameter.format === 'csv') {
-    var sheet = ss.getSheetByName('DATA');
-    var data = sheet.getDataRange().getValues();
-    var csv = data.map(function(row) {
-      return row.map(function(cell) {
-        var s = String(cell);
-        return (s.indexOf(',') !== -1 || s.indexOf('"') !== -1)
-          ? '"' + s.replace(/"/g, '""') + '"' : s;
-      }).join(',');
-    }).join('\\n');
-    return ContentService
-      .createTextOutput(csv)
-      .setMimeType(ContentService.MimeType.TEXT);
-  }
-  return HtmlService.createHtmlOutputFromFile('dashboard')
-    .setTitle('La Petite Pause Dashboard');
-}`;
 
 async function loadData() {
   try {
@@ -426,41 +388,26 @@ async function loadData() {
   } catch(e) {
     if (rawData.length === 0) {
       document.getElementById('content').innerHTML = `
-        <div style="max-width:700px;margin:40px auto;font-family:inherit">
+        <div style="max-width:720px;margin:40px auto;font-family:inherit">
           <div style="background:#FFF3CD;border:1px solid #FBBF24;border-radius:12px;padding:24px;margin-bottom:20px">
-            <div style="font-size:18px;font-weight:700;color:#7A5C00;margin-bottom:8px">⚠️ Impossible de charger les données</div>
-            <div style="font-size:13px;color:#555">
-              Ce fichier est ouvert en local (<code>file://</code>) — Chrome bloque les requêtes vers des sites externes.
-              La solution est de déployer un <strong>Google Apps Script</strong> dans votre Google Sheet (5 minutes, une seule fois).
+            <div style="font-size:18px;font-weight:700;color:#7A5C00;margin-bottom:8px">⚠️ Données momentanément indisponibles</div>
+            <div style="font-size:13px;color:#555;line-height:1.7">
+              Le service qui fournit les données n'a pas répondu. Le dashboard n'affiche
+              <strong>aucun chiffre</strong> plutôt que des chiffres incomplets — c'est voulu.
             </div>
+            <div style="font-size:12px;color:#777;margin-top:10px">Détail technique : <code>${String(e && e.message ? e.message : e).replace(/</g,'&lt;')}</code></div>
           </div>
 
           <div style="background:#fff;border:1px solid #D8EDE1;border-radius:12px;padding:24px;margin-bottom:16px">
-            <div style="font-weight:700;color:#2D6A4F;margin-bottom:12px">✅ Solution recommandée — Google Apps Script</div>
+            <div style="font-weight:700;color:#2D6A4F;margin-bottom:12px">Que faire</div>
             <ol style="font-size:13px;color:#333;line-height:2;padding-left:20px">
-              <li>Ouvrez votre Google Sheet → menu <strong>Extensions → Apps Script</strong></li>
-              <li>Supprimez le code existant et collez le code ci-dessous</li>
-              <li>Cliquez <strong>Déployer → Nouveau déploiement → Application Web</strong></li>
-              <li>Accès : <strong>"Tout le monde"</strong> → cliquez <strong>Déployer</strong> → copiez l'URL</li>
-              <li>Collez l'URL dans ce fichier HTML à la ligne : <code>const APPS_SCRIPT_URL = '...';</code></li>
+              <li>Cliquez <strong>Réessayer</strong> : une lenteur passagère de Google suffit à déclencher ce message.</li>
+              <li>Si cela persiste, ouvrez <a href="${APPS_SCRIPT_URL}?format=csv" target="_blank" rel="noopener">le flux de données</a> dans un onglet.
+                  S'il affiche du texte séparé par des virgules, le problème vient du dashboard ;
+                  s'il affiche une erreur Google, il vient du déploiement Apps Script.</li>
+              <li>En cas de blocage, le déploiement <strong>LPP V11</strong> peut être repointé sur sa version précédente :
+                  Apps Script → Déployer → Gérer les déploiements. L'adresse de ce dashboard ne change pas.</li>
             </ol>
-            <div style="margin-top:12px">
-              <div style="font-size:11px;color:#888;margin-bottom:6px;font-weight:600">CODE À COLLER DANS APPS SCRIPT :</div>
-              <pre id="script-code" style="background:#1A2E22;color:#B7E4C7;padding:16px;border-radius:8px;font-size:12px;overflow-x:auto;white-space:pre;line-height:1.6">${SCRIPT_CODE.replace(/</g,'&lt;').replace(/>/g,'&gt;')}</pre>
-              <button onclick="navigator.clipboard.writeText(SCRIPT_CODE).then(()=>{this.textContent='✅ Copié !';setTimeout(()=>this.textContent='📋 Copier le code',2000)})"
-                style="margin-top:8px;background:#2D6A4F;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:12px;cursor:pointer;font-weight:600">
-                📋 Copier le code
-              </button>
-            </div>
-          </div>
-
-          <div style="background:#F0F4F1;border:1px solid #D8EDE1;border-radius:12px;padding:20px;margin-bottom:16px">
-            <div style="font-weight:700;color:#444;margin-bottom:8px">🖥️ Alternative rapide — Serveur local</div>
-            <div style="font-size:13px;color:#555;margin-bottom:10px">
-              Si Python est installé, ouvrez un terminal dans le dossier contenant ce fichier et exécutez :
-            </div>
-            <pre style="background:#1A2E22;color:#B7E4C7;padding:12px 16px;border-radius:8px;font-size:13px">python -m http.server 8080</pre>
-            <div style="font-size:12px;color:#888;margin-top:8px">Puis ouvrez dans Chrome : <code>http://localhost:8080/dashboard_lapetitepause.html</code></div>
           </div>
 
           <div style="text-align:center">
