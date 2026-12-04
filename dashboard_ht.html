@@ -4,6 +4,8 @@
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>La Petite Pause — Dashboard Historique CA HT</title>
+  <!-- Favicon SVG inline (aucun fichier externe) : barres de CA sur fond bleu LPP -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232E4E8C'/%3E%3Crect x='6.6' y='17.5' width='5' height='8.5' rx='1.5' fill='%23ffffff'/%3E%3Crect x='13.5' y='12.5' width='5' height='13.5' rx='1.5' fill='%23ffffff'/%3E%3Crect x='20.4' y='7' width='5' height='19' rx='1.5' fill='%2328A745'/%3E%3C/svg%3E"/>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet"/>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <style>
@@ -222,10 +224,10 @@ const SITES = ['Lingo','Stras','Eckbo','Schilic','Illkirch'];
 const SITE_NAMES = { Lingo:'Lingolsheim', Stras:'Strasbourg', Eckbo:'Eckbolsheim', Schilic:'Schiltigheim', Illkirch:'Illkirch' };
 const MOIS_FULL   = ['Octobre','Novembre','Décembre','Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août','Septembre'];
 const MOIS_FISCAL = {'octobre':0,'novembre':1,'décembre':2,'janvier':3,'février':4,'mars':5,'avril':6,'mai':7,'juin':8,'juillet':9,'août':10,'septembre':11};
-const ANNEE_ORDER = ['2020-21','2021-22','2022-23','2023-24','2024-25','2025-26'];
+const ANNEE_ORDER = ['2020-21','2021-22','2022-23','2023-24','2024-25','2025-26','2026-27'];
 const SITE_COLORS = { Lingo:'#3B5998', Stras:'#E84393', Eckbo:'#FF8C00', Schilic:'#28A745', Illkirch:'#8B5CF6' };
 const SITE_COLORS_LIGHT = { Lingo:'rgba(59,89,152,.15)', Stras:'rgba(232,67,147,.15)', Eckbo:'rgba(255,140,0,.15)', Schilic:'rgba(40,167,69,.15)', Illkirch:'rgba(139,92,246,.15)' };
-const YEAR_COLORS = { '2020-21':'#AED6F1','2021-22':'#82E0AA','2022-23':'#FAD7A0','2023-24':'#D7BDE2','2024-25':'#F9E79F','2025-26':'#F1948A' };
+const YEAR_COLORS = { '2020-21':'#AED6F1','2021-22':'#82E0AA','2022-23':'#FAD7A0','2023-24':'#D7BDE2','2024-25':'#F9E79F','2025-26':'#F1948A','2026-27':'#76D7C4' };
 
 let rawData = []; let CHARTS = {}; let chartMode = 'bar';
 
@@ -250,7 +252,7 @@ async function loadData() {
     const savedMags = getChecked('ms-magasin');
     const savedYrs  = getChecked('ms-annee');
     buildMultiselect('ms-magasin', SITES, 'Tous les magasins', savedMags.length ? savedMags : null, SITE_NAMES);
-    buildMultiselect('ms-annee', ANNEE_ORDER.filter(y => data.some(d => d.year===y)), 'Toutes les années', savedYrs.length ? savedYrs : ['2024-25','2025-26']);
+    buildMultiselect('ms-annee', ANNEE_ORDER.filter(y => data.some(d => d.year===y)), 'Toutes les années', savedYrs.length ? savedYrs : ['2025-26','2026-27']);
     applyFilters();
   } catch(e) {
     document.getElementById('content').innerHTML = `<div class="loading"><span style="font-size:40px">⚠️</span><span style="color:#E05A4A;font-weight:600">Erreur : ${e.message}</span><button class="btn-refresh" onclick="loadData()">↻ Réessayer</button></div>`;
